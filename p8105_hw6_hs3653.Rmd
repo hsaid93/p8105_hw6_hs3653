@@ -1,0 +1,28 @@
+---
+title: "p8105_hw6_hs3653"
+author: "Hyder Said"
+date: "2026-11-28"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  out.width = "100%"
+)
+
+library(dplyr)
+library(ggplot2)
+library(purrr)
+library(readr)
+library(tidyr)
+
+theme_set(theme_minimal(base_size = 12))
+```
+
+## Problem 1 
+
+## Problem 2
+
+## Problem 3
