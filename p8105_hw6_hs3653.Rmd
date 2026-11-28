@@ -133,7 +133,7 @@ city_or_df |>
 After adjustment for victim age and race, the estimated odds of case resolution were lower for male victims in `r sum(city_or_df$estimate < 1)` of `r nrow(city_or_df)` cities. The 95% confidence interval was entirely below 1 in `r sum(city_or_df$conf.high < 1)` cities and included 1 in `r sum(city_or_df$conf.low <= 1 & city_or_df$conf.high >= 1)` cities.
 Albuquerque had the highest estimated odds ratio (1.77), with a wide 95% confidence interval (0.82 to 3.76).
 
-## Problem 2. Bootstrapping a Central Park weather model
+## Problem 2
 
 I modeled daily maximum temperature (`tmax`) as a function of minimum temperature (`tmin`) and precipitation (`prcp`). I drew 5,000 bootstrap samples, each the same size as the original analysis dataset, by sampling days with replacement and keeping each day's measurements together. For each sample, I calculated \(R^2\) and divided the `tmin` slope by the `prcp` slope.
 
@@ -256,3 +256,121 @@ weather_plot_df |>
 The bootstrap distribution of \(R^2\) was roughly bell-shaped, with a median of `r sprintf("%.2f", weather_ci$median[weather_ci$statistic == "R²"])` and a 95% percentile interval of `r format_weather_ci("R²", 4)`. Most coefficient ratio estimates clustered just below zero, with long tails in both directions. These tails arise because dividing by a precipitation coefficient near zero can produce very large positive or negative values. The 95% percentile interval for the ratio was `r format_weather_ci("Coefficient ratio", 0)`.
 
 ## Problem 3
+
+### Data cleaning
+
+I converted infant sex, parental race, and malformation status to labeled factors and checked every variable for missing values. All three models used the same set of infants with complete data for the variables in the comparison.
+
+```{r clean-birthweight-data}
+birthweight_df =
+  read_csv("data/birthweight.csv", show_col_types = FALSE) |>
+  mutate(
+    babysex = factor(babysex, levels = c(1, 2), labels = c("Male", "Female")),
+    frace = factor(
+      frace,
+      levels = c(1, 2, 3, 4, 8, 9),
+      labels = c("White", "Black", "Asian", "Puerto Rican", "Other", "Unknown")
+    ),
+    mrace = factor(
+      mrace,
+      levels = c(1, 2, 3, 4, 8),
+      labels = c("White", "Black", "Asian", "Puerto Rican", "Other")
+    ),
+    malform = factor(malform, levels = c(0, 1), labels = c("Absent", "Present"))
+  )
+
+missing_by_variable = colSums(is.na(birthweight_df))
+
+birthweight_analysis_df =
+  birthweight_df |>
+  drop_na(bwt, bhead, blength, gaweeks, babysex, wtgain, smoken)
+```
+
+There were `r sum(missing_by_variable)` missing values across all variables. The analysis included `r format(nrow(birthweight_analysis_df), big.mark = ",")` infants.
+
+### Proposed model and residuals
+
+I selected predictors based on their expected relationship with birthweight. I included head circumference and length as measures of infant size at birth, gestational age as a measure of maturity, and infant sex to account for average differences in birthweight. I also included maternal weight gain and smoking during pregnancy as potential predictors of fetal growth. I fit a linear regression with main effects for all six predictors.
+
+```{r birthweight-residuals, fig.width=8, fig.height=4.5}
+proposed_formula = bwt ~ bhead + blength + gaweeks + babysex + wtgain + smoken
+proposed_model = lm(proposed_formula, data = birthweight_analysis_df)
+
+birthweight_analysis_df |>
+  modelr::add_predictions(proposed_model) |>
+  modelr::add_residuals(proposed_model) |>
+  ggplot(aes(x = pred, y = resid)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey45") +
+  geom_point(alpha = 0.2, color = "#326780", size = 1) +
+  geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = "#972F40") +
+  labs(
+    title = "Residuals from the proposed birthweight model",
+    x = "Fitted birthweight (g)",
+    y = "Observed minus fitted birthweight (g)"
+  )
+```
+
+Residuals were generally centered near zero where most fitted values fell, around 2,500 to 4,000 g. At the low end, residuals tended to be positive, indicating that the model underestimated birthweight for several infants. A few fitted values were below zero, highlighting a limitation of the linear model for infants at the extremes of the predictor values.
+
+### Cross-validated prediction error
+
+I compared the proposed model with a main-effects model using birth length and gestational age and a model with all interactions among head circumference, birth length, and infant sex. I used 100 random 80/20 training and test splits. Within each split, I fit all three models on the same training data and calculated root mean squared error (RMSE) on the same held-out test data. Lower RMSE indicates better prediction.
+
+```{r birthweight-cross-validation}
+set.seed(1)
+
+cv_results =
+  birthweight_analysis_df |>
+  modelr::crossv_mc(n = 100, test = 0.2) |>
+  mutate(
+    train = purrr::map(train, as_tibble),
+    test = purrr::map(test, as_tibble),
+    proposed_model = purrr::map(
+      train, \(train_data) lm(proposed_formula, data = train_data)
+    ),
+    length_age_model = purrr::map(
+      train, \(train_data) lm(bwt ~ blength + gaweeks, data = train_data)
+    ),
+    interaction_model = purrr::map(
+      train, \(train_data) lm(bwt ~ bhead * blength * babysex, data = train_data)
+    ),
+    rmse_proposed = purrr::map2_dbl(proposed_model, test, modelr::rmse),
+    rmse_length_age = purrr::map2_dbl(length_age_model, test, modelr::rmse),
+    rmse_interaction = purrr::map2_dbl(interaction_model, test, modelr::rmse)
+  ) |>
+  select(.id, starts_with("rmse_")) |>
+  pivot_longer(
+    cols = -.id,
+    names_to = "model",
+    names_prefix = "rmse_",
+    values_to = "rmse"
+  ) |>
+  mutate(
+    model = factor(
+      model,
+      levels = c("proposed", "interaction", "length_age"),
+      labels = c("Proposed", "Head × length × sex", "Length + gestational age")
+    )
+  )
+
+rmse_summary =
+  cv_results |>
+  group_by(model) |>
+  summarize(median_rmse = median(rmse))
+
+median_rmse = setNames(rmse_summary$median_rmse, rmse_summary$model)
+```
+
+```{r birthweight-rmse-plot, fig.width=8, fig.height=4.5}
+cv_results |>
+  ggplot(aes(x = model, y = rmse)) +
+  geom_boxplot(fill = "#D9E7EE", color = "#326780", width = 0.55) +
+  labs(
+    title = "Cross-validated prediction error for the birthweight models",
+    subtitle = "Each model was evaluated on the same 100 test splits",
+    x = NULL,
+    y = "Test RMSE (g)"
+  )
+```
+
+Across the 100 test splits, the proposed model had the lowest median RMSE (`r sprintf("%.0f", median_rmse["Proposed"])` g), followed by the interaction model (`r sprintf("%.0f", median_rmse["Head × length × sex"])` g) and the length and gestational age model (`r sprintf("%.0f", median_rmse["Length + gestational age"])` g). The proposed and interaction models had overlapping RMSE distributions, and their medians differed by about `r sprintf("%.0f", median_rmse["Head × length × sex"] - median_rmse["Proposed"])` g. The length and gestational age model had substantially higher test error.
