@@ -133,6 +133,126 @@ city_or_df |>
 After adjustment for victim age and race, the estimated odds of case resolution were lower for male victims in `r sum(city_or_df$estimate < 1)` of `r nrow(city_or_df)` cities. The 95% confidence interval was entirely below 1 in `r sum(city_or_df$conf.high < 1)` cities and included 1 in `r sum(city_or_df$conf.low <= 1 & city_or_df$conf.high >= 1)` cities.
 Albuquerque had the highest estimated odds ratio (1.77), with a wide 95% confidence interval (0.82 to 3.76).
 
-## Problem 2
+## Problem 2. Bootstrapping a Central Park weather model
+
+I modeled daily maximum temperature (`tmax`) as a function of minimum temperature (`tmin`) and precipitation (`prcp`). I drew 5,000 bootstrap samples, each the same size as the original analysis dataset, by sampling days with replacement and keeping each day's measurements together. For each sample, I calculated \(R^2\) and divided the `tmin` slope by the `prcp` slope.
+
+```{r weather-bootstrap}
+data("weather_df", package = "p8105.datasets")
+
+central_park_df =
+  weather_df |>
+  filter(name == "CentralPark_NY") |>
+  select(tmax, tmin, prcp) |>
+  drop_na()
+
+weather_statistics = function(sample_data) {
+  model = lm(tmax ~ tmin + prcp, data = sample_data)
+
+  slopes =
+    broom::tidy(model) |>
+    filter(term %in% c("tmin", "prcp")) |>
+    select(term, estimate) |>
+    pivot_wider(names_from = term, values_from = estimate)
+
+  tibble(
+    r_squared = broom::glance(model)$r.squared,
+    coefficient_ratio = slopes$tmin / slopes$prcp
+  )
+}
+
+set.seed(1)
+
+bootstrap_df =
+  central_park_df |>
+  modelr::bootstrap(n = 5000) |>
+  mutate(
+    statistics = map(strap, \(sample) weather_statistics(as_tibble(sample)))
+  ) |>
+  select(.id, statistics) |>
+  unnest(statistics) |>
+  pivot_longer(
+    cols = -.id,
+    names_to = "statistic",
+    values_to = "estimate"
+  ) |>
+  mutate(
+    statistic = factor(
+      statistic,
+      levels = c("r_squared", "coefficient_ratio"),
+      labels = c("R²", "Coefficient ratio")
+    )
+  )
+```
+
+I used the 2.5th and 97.5th percentiles of all 5,000 bootstrap estimates as the endpoints of each 95% confidence interval.
+
+```{r weather-confidence-intervals}
+weather_ci =
+  bootstrap_df |>
+  group_by(statistic) |>
+  summarize(
+    lower = quantile(estimate, 0.025),
+    median = median(estimate),
+    upper = quantile(estimate, 0.975)
+  )
+
+knitr::kable(
+  weather_ci,
+  col.names = c("Statistic", "2.5th percentile", "Median", "97.5th percentile"),
+  digits = 4
+)
+
+format_weather_ci = function(statistic_name, digits) {
+  interval = weather_ci |>
+    filter(statistic == statistic_name)
+
+  endpoints = formatC(
+    c(interval$lower, interval$upper),
+    format = "f",
+    digits = digits,
+    big.mark = ","
+  )
+
+  paste(endpoints, collapse = " to ")
+}
+```
+
+```{r weather-bootstrap-plot, fig.width=8, fig.height=5.5}
+weather_plot_df =
+  bootstrap_df |>
+  group_by(statistic) |>
+  filter(
+    statistic != "Coefficient ratio" |
+      between(estimate, quantile(estimate, 0.01), quantile(estimate, 0.99))
+  ) |>
+  ungroup()
+
+weather_plot_df |>
+  ggplot(aes(x = estimate)) +
+  geom_histogram(bins = 40, fill = "#326780", color = "white") +
+  geom_vline(
+    data = weather_ci,
+    aes(xintercept = lower),
+    linetype = "dashed",
+    color = "#972F40"
+  ) +
+  geom_vline(
+    data = weather_ci,
+    aes(xintercept = upper),
+    linetype = "dashed",
+    color = "#972F40"
+  ) +
+  facet_wrap(~ statistic, scales = "free", ncol = 1) +
+  labs(
+    title = "Bootstrap distributions for the Central Park weather model",
+    subtitle = "Dashed lines mark the 95% percentile intervals",
+    x = "Bootstrap estimate",
+    y = "Number of resamples",
+    caption = "The ratio histogram shows the central 98% of estimates."
+  )
+```
+
+The bootstrap distribution of \(R^2\) was roughly bell-shaped, with a median of `r sprintf("%.2f", weather_ci$median[weather_ci$statistic == "R²"])` and a 95% percentile interval of `r format_weather_ci("R²", 4)`. Most coefficient ratio estimates clustered just below zero, with long tails in both directions. These tails arise because dividing by a precipitation coefficient near zero can produce very large positive or negative values. The 95% percentile interval for the ratio was `r format_weather_ci("Coefficient ratio", 0)`.
 
 ## Problem 3
